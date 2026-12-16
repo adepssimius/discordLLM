@@ -24,7 +24,7 @@ import { filesSince, type WorkspaceProvider } from "../workspace.js";
 import type { PromptReport } from "../inspect.js";
 import { systemPromptHash } from "../store/turns.js";
 import { turnHeader } from "../agent/prompts.js";
-import type { NewToolCall, PollRequest, PostedFile, Schedule, Session, TurnTrigger } from "./types.js";
+import type { Mentioned, NewToolCall, PollRequest, PostedFile, Schedule, Session, TurnTrigger } from "./types.js";
 
 /**
  * Owns the commit protocol for one profile. Nothing else writes session or
@@ -48,7 +48,7 @@ export interface ManagerDeps {
   readonly cfg: Config;
   readonly log: Logger;
   readonly store: Store;
-  readonly def: Pick<BotDefinition, "tiers" | "shell" | "skills" | "botServer" | "attachments"> & { readonly name?: string };
+  readonly def: Pick<BotDefinition, "tiers" | "shell" | "skills" | "botServer" | "attachments" | "people"> & { readonly name?: string };
   /** The model. Everything this class knows about it is the AgentBackend interface. */
   readonly backend: AgentBackend;
   readonly domain: Domain;
@@ -92,6 +92,8 @@ interface ExecuteRequest {
   /** False for a scheduled run: nothing above the first tier, no scheduling tools. */
   readonly interactive: boolean;
   readonly approver?: Approver | undefined;
+  /** The author and whoever they @-mentioned; empty for a scheduled run. */
+  readonly mentioned: readonly Mentioned[];
 }
 
 const TOOL_FLUSH_EVERY = 10;
@@ -241,6 +243,7 @@ export class SessionManager {
       defaultChannelId: undefined,
       requestPoll: () => false,
       runScheduleNow: undefined,
+      mentioned: def.people ? [] : undefined,
       extraTools: own.tools,
     }).map((t) => `mcp__${this.botServerName}__${t.name}`);
 
@@ -265,7 +268,7 @@ export class SessionManager {
       skills: def.skills === true,
       systemPrompt: own.systemPrompt,
       systemPromptHash: hash,
-      header: turnHeader({ now: new Date(now), timeZone: cfg.BOT_TIMEZONE, extraLines: own.headerLines }),
+      header: turnHeader({ now: new Date(now), timeZone: cfg.BOT_TIMEZONE, extraLines: own.headerLines, people: def.people ? await store.people.list(cfg.name) : undefined }),
       last: last
         ? {
             seq: last.seq,
@@ -333,6 +336,9 @@ export class SessionManager {
     sink: AgentSink = {},
   ): Promise<TurnResult> {
     const files = req.files ?? [];
+    // Ids are for matching against a roster; without one they are noise.
+    const { authorId, mentions, ...plain } = req.message;
+    const said: ChatMessageContext = this.deps.def.people ? req.message : plain;
     return this.execute(
       {
         session: req.session,
@@ -340,7 +346,7 @@ export class SessionManager {
         actorId: req.actorId,
         buildPrompt: async (turn, dir) => {
           if (files.length === 0 && (req.skippedFiles ?? []).length === 0) {
-            return { text: chatUserPrompt(req.message, turn) };
+            return { text: chatUserPrompt(said, turn) };
           }
           const prepared = await prepareImages(dir, files);
           this.deps.log.info(
@@ -348,7 +354,7 @@ export class SessionManager {
             "posted files prepared",
           );
           const message: ChatMessageContext = {
-            ...req.message,
+            ...said,
             files,
             shown: prepared.shown,
             ...(req.skippedFiles && req.skippedFiles.length > 0 ? { skippedFiles: req.skippedFiles } : {}),
@@ -359,6 +365,10 @@ export class SessionManager {
         // any other from then on: a person is there to approve.
         interactive: true,
         approver: req.approver,
+        mentioned: [
+          ...(req.actorId ? [{ userId: authorId ?? req.actorId, name: req.message.authorDisplayName }] : []),
+          ...(mentions ?? []).filter((p) => p.userId !== req.actorId),
+        ],
       },
       sink,
     );
@@ -374,6 +384,7 @@ export class SessionManager {
         actorId: null,
         buildPrompt: async (turn) => ({ text: briefUserPrompt(schedule, turn, note) }),
         interactive: false,
+        mentioned: [],
       },
       sink,
     );
@@ -437,7 +448,15 @@ export class SessionManager {
       log.warn({ sessionId: session.id }, "conversation record unavailable — rebuilding context from the store");
     }
 
-    const turn: TurnContext = { now: new Date(), timeZone: cfg.BOT_TIMEZONE, extraLines: own.headerLines };
+    // Names drift: keep the roster's in step with what Discord shows now.
+    if (def.people) for (const p of req.mentioned) await store.people.rename(cfg.name, p.userId, p.name);
+
+    const turn: TurnContext = {
+      now: new Date(),
+      timeZone: cfg.BOT_TIMEZONE,
+      extraLines: own.headerLines,
+      people: def.people ? await store.people.list(cfg.name) : undefined,
+    };
     const built = await req.buildPrompt(turn, dir);
     const prompt = (contextRebuilt ? await this.recapPrefix(session.id) : "") + built.text;
 
@@ -536,6 +555,7 @@ export class SessionManager {
                 return true;
               },
               runScheduleNow: this.runScheduleNow,
+              mentioned: def.people ? req.mentioned : undefined,
               extraTools: own.tools,
             }),
             builtinTools: cfg.AGENT_BUILTIN_TOOLS,

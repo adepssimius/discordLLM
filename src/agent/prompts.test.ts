@@ -65,8 +65,8 @@ describe("turn header", () => {
 
 describe("chatUserPrompt", () => {
   it("includes messages that arrived while the last run was going", () => {
-    const p = chatUserPrompt({ authorDisplayName: "Sam", content: "turn off the porch", coalescedWith: ["and the hall"] }, turn);
-    expect(p).toMatch(/They then added, before you replied:\n\nand the hall/);
+    const p = chatUserPrompt({ authorDisplayName: "Sam", content: "turn off the porch", coalescedWith: [{ author: "Alex", content: "and the hall" }] }, turn);
+    expect(p).toMatch(/Then, before you replied:\n\nAlex added:\nand the hall/);
   });
 });
 
@@ -122,5 +122,30 @@ describe("pollAnswerContent", () => {
 describe("localStamp", () => {
   it("formats in the given zone", () => {
     expect(localStamp(new Date("2026-01-01T05:00:00Z"), "UTC")).toBe("Thursday 2026-01-01 05:00");
+  });
+});
+
+describe("who is who", () => {
+  const at = new Date("2026-10-02T10:31:00Z");
+  const person = (userId: string, name: string, role: string) => ({ profile: "sam", userId, name, role, updatedBy: null, updatedAt: 0 });
+
+  it("puts the roster in every turn's header, briefs included", () => {
+    const t = { now: at, timeZone: "UTC", people: [person("1", "Sam", "athlete"), person("2", "Alex", "coach")] };
+    expect(turnHeader(t)).toContain("- Who is who:\n  - Sam (<@1>): athlete\n  - Alex (<@2>): coach");
+    expect(briefUserPrompt({ name: "b", prompt: "p" }, t)).toContain("Alex (<@2>)");
+    expect(turnHeader({ now: at, timeZone: "UTC", people: [] })).not.toContain("Who is who");
+  });
+
+  it("says who wrote the message and who it mentions", () => {
+    const p = chatUserPrompt(
+      { authorDisplayName: "Sam", authorId: "1", content: "<@2> is my coach", mentions: [{ userId: "2", name: "Alex" }] },
+      { now: at, timeZone: "UTC" },
+    );
+    expect(p).toContain("(Who the mentions below are: <@2> is Alex.)");
+    expect(p).toContain("Sam (<@1>) says:\n\n<@2> is my coach");
+  });
+
+  it("tells the agent the roster restricts nothing", () => {
+    expect(sections.people({ botTool: (n) => `mcp__bot__${n}`, timeZone: "UTC" })).toContain("grants and restricts nothing");
   });
 });

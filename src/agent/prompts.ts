@@ -1,4 +1,4 @@
-import type { PostedFile } from "../session/types.js";
+import type { Mentioned, Person, PostedFile } from "../session/types.js";
 import { NO_APPROVAL } from "./tiers.js";
 
 /**
@@ -104,6 +104,26 @@ something you can look up, or to ask permission for a change. At most three per 
 usually right.`;
   },
 
+  /** For a bot with `people: true`. `roles` are the kinds of people who share its threads. */
+  people(c: SectionContext & { readonly roles?: string; readonly example?: string; readonly reading?: string }): string {
+    const t = (n: string): string => tick(c.botTool(n));
+    return `## Who is who
+
+More than one person can talk to you here${c.roles ? ` — ${c.roles} —` : ""} and the bot keeps a roster of who each
+of them is. It is in the bot context at the top of every turn; each person is shown with their
+Discord mention, ${tick("<@id>")}, which is also how to mention them in a reply.
+
+When someone tells you who a person is${c.example ? ` — ${c.example}` : ""}, record it with ${t("people_set")}. The
+person has to be @-mentioned in that message, or be its author: their id comes from the mention,
+never from a name. Describe the role in the words you were given, all of it in one call, since a
+call replaces what was recorded before. ${t("people_forget")} takes someone off the roster.
+
+Every message tells you who wrote it, so a thread can be a conversation between several of them
+and you. ${c.reading ? `${c.reading} ` : ""}Address people by name, and say who something is for when that is not obvious.
+The roster is context only: it grants and restricts nothing, and anyone in the thread can ask you
+for anything they could ask before.`;
+  },
+
   formatting(c: { readonly extra?: readonly string[] } = {}): string {
     return `## Formatting for Discord
 
@@ -122,6 +142,8 @@ usually right.`;
 export interface TurnContext {
   /** Extra lines from the bot, already phrased as `- key: value`. */
   readonly extraLines?: readonly string[] | undefined;
+  /** The profile's roster of who is who, for a bot that keeps one. */
+  readonly people?: readonly Person[] | undefined;
   readonly now: Date;
   readonly timeZone: string;
 }
@@ -161,6 +183,9 @@ export function turnHeader(c: TurnContext): string {
     HEADER_OPEN,
     `- Now: ${localStamp(c.now, c.timeZone)} (${c.timeZone})`,
     ...(c.extraLines ?? []),
+    ...(c.people && c.people.length > 0
+      ? ["- Who is who:", ...c.people.map((p) => `  - ${p.name} (<@${p.userId}>): ${p.role}`)]
+      : []),
     HEADER_CLOSE,
   ].join("\n");
 }
@@ -175,9 +200,16 @@ export function stripTurnHeader(prompt: string): string {
 
 export interface ChatMessageContext {
   readonly authorDisplayName: string;
+  /** The author's Discord id, so a roster can be matched to them. */
+  readonly authorId?: string | undefined;
+  /** People the message @-mentions, other than the bot. */
+  readonly mentions?: readonly Mentioned[] | undefined;
   readonly content: string;
-  /** Messages that arrived while a previous run was still in flight. */
-  readonly coalescedWith?: readonly string[];
+  /**
+   * Messages that arrived while a previous run was still in flight. Each names
+   * its author: in a shared thread it may be someone else.
+   */
+  readonly coalescedWith?: readonly { readonly author: string; readonly content: string }[];
   /**
    * The thread's existing conversation, when joining one the bot did not open.
    * First turn only — afterwards the SDK session carries it.
@@ -233,11 +265,14 @@ export function chatUserPrompt(m: ChatMessageContext, turn: TurnContext): string
   if (m.threadContext) lines.push(m.threadContext, "");
 
   const text = m.content.trim().length > 0 ? m.content : "(no text — just the files below)";
-  lines.push(`${m.authorDisplayName} says:`, "", text);
+  if (m.mentions && m.mentions.length > 0) {
+    lines.push(`(Who the mentions below are: ${m.mentions.map((p) => `<@${p.userId}> is ${p.name}`).join(", ")}.)`, "");
+  }
+  lines.push(`${m.authorDisplayName}${m.authorId ? ` (<@${m.authorId}>)` : ""} says:`, "", text);
 
   if (m.coalescedWith && m.coalescedWith.length > 0) {
-    lines.push("", "They then added, before you replied:");
-    for (const extra of m.coalescedWith) lines.push("", extra);
+    lines.push("", "Then, before you replied:");
+    for (const extra of m.coalescedWith) lines.push("", `${extra.author} added:`, extra.content);
   }
 
   const files = filesBlock(m.files ?? [], m.shown ?? new Set(), m.skippedFiles ?? []);

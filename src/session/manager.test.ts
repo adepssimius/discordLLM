@@ -12,6 +12,7 @@ import type { Domain } from "../definition.js";
 import { QuotaGuard } from "../quota/budget.js";
 import { openStore, type Store } from "../store/index.js";
 import { sharedWorkspace } from "../workspace.js";
+import { recordPerson } from "../tools/bot.js";
 import { recoverInterrupted, SessionManager } from "./manager.js";
 import type { Session } from "./types.js";
 
@@ -28,7 +29,7 @@ let backend: Scripted;
 let cfg: Config;
 const shipped: string[] = [];
 
-function manager(over: { domain?: Partial<Domain>; env?: Record<string, string>; quota?: boolean } = {}): SessionManager {
+function manager(over: { domain?: Partial<Domain>; env?: Record<string, string>; quota?: boolean; people?: boolean } = {}): SessionManager {
   const env = { DATA_DIR: dir, ...over.env } as NodeJS.ProcessEnv;
   cfg = loadProfiles(boxbot, loadCore(boxbot, env), env)[0]!.cfg;
   const workspace = sharedWorkspace({ dir: cfg.workDir, notesSeed: "# Notes\n" });
@@ -58,7 +59,7 @@ function manager(over: { domain?: Partial<Domain>; env?: Record<string, string>;
     cfg,
     log,
     store,
-    def: boxbot,
+    def: over.people ? { ...boxbot, people: true } : boxbot,
     backend,
     domain,
     workspace,
@@ -357,5 +358,45 @@ describe("inspecting the prompt", () => {
     const r = await manager().inspect({ interactive: false });
     expect(r).toMatchObject({ interactive: false, session: null, last: null });
     expect(r.botTools).toEqual(["mcp__bot__poll"]);
+  });
+});
+
+describe("a bot that keeps a roster", () => {
+  const say = (m: SessionManager, session: Session) =>
+    m.runChatTurn({
+      session,
+      trigger: "mention",
+      actorId: "1",
+      message: { authorDisplayName: "Sam", authorId: "1", content: "<@2> is my coach", mentions: [{ userId: "2", name: "Alex" }] },
+    });
+
+  it("records who was mentioned, and tells every later turn", async () => {
+    const m = manager({ people: true });
+    const s = await open(m);
+    backend.script = [{ call: "mcp__bot__people_set", input: { user_id: "2", role: "coach" } }, { say: "Noted." }];
+    await say(m, s);
+    expect(backend.runs[0]?.prompt.text).toContain("Sam (<@1>) says:");
+    expect(await store.people.list("default")).toMatchObject([{ userId: "2", name: "Alex", role: "coach", updatedBy: "1" }]);
+
+    backend.script = [{ say: "ok" }];
+    await chat(m, await fresh(s), "thanks");
+    expect(backend.runs[1]?.prompt.text).toContain("- Who is who:\n  - Alex (<@2>): coach");
+    expect((await m.inspect({ session: await fresh(s) })).header).toContain("Alex (<@2>): coach");
+  });
+
+  it("refuses an id nobody in the message has", async () => {
+    const r = await recordPerson(store, "default", [{ userId: "1", name: "Sam" }], "3", "coach", "1");
+    expect(r).toMatchObject({ ok: false });
+    expect(r.message).toContain("Sam <@1>");
+    expect(await store.people.list("default")).toEqual([]);
+  });
+
+  it("is opt-in: without it there are no ids, no tools and no roster", async () => {
+    const m = manager();
+    backend.script = [{ say: "ok" }];
+    await say(m, await open(m));
+    expect(backend.runs[0]?.prompt.text).toContain("Sam says:");
+    expect(backend.runs[0]?.prompt.text).not.toContain("Who the mentions");
+    expect(backend.runs[0]?.tools.map((t) => t.name)).not.toContain("people_set");
   });
 });

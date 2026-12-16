@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Config } from "../config.js";
 import { localStamp } from "../agent/prompts.js";
 import { checkCron } from "../schedule/cron.js";
-import type { PollRequest, Schedule } from "../session/types.js";
+import type { Mentioned, PollRequest, Schedule } from "../session/types.js";
 import type { Store } from "../store/index.js";
 
 /**
@@ -35,6 +35,13 @@ export interface BotToolDeps {
   readonly requestPoll: (poll: PollRequest) => boolean;
   /** Posts a schedule's brief now. Absent in the dev REPL, which has no channel. */
   readonly runScheduleNow?: ((schedule: Schedule) => void) | undefined;
+  /**
+   * Set for a bot that keeps a roster: who this turn can name, its author and
+   * everyone the message @-mentioned. The roster tools take ids from here and
+   * nowhere else, so a person is always identified by a mention and never by
+   * a guess at a name.
+   */
+  readonly mentioned?: readonly Mentioned[] | undefined;
   /** The bot's own tools for this turn. It decides for itself which exist in a scheduled run. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   readonly extraTools?: readonly ToolDefinition<any>[] | undefined;
@@ -51,6 +58,33 @@ function describeSchedule(s: Schedule, timeZone: string): string {
     `  next: ${next} · last: ${last}${s.channelId ? ` · channel ${s.channelId}` : ""}`,
     `  prompt: ${s.prompt.length > 300 ? `${s.prompt.slice(0, 300)}…` : s.prompt}`,
   ].join("\n");
+}
+
+/**
+ * What `people_set` does: records a role for someone this turn can name, and
+ * refuses anyone else. An id the model recalled or made up would put a role
+ * on the wrong person, or on nobody.
+ */
+export async function recordPerson(
+  store: Pick<Store, "people">,
+  profile: string,
+  mentioned: readonly Mentioned[],
+  userId: string,
+  role: string,
+  actorId: string | null,
+): Promise<{ ok: boolean; message: string }> {
+  const who = mentioned.find((m) => m.userId === userId);
+  if (!who) {
+    const known = mentioned.map((m) => `${m.name} <@${m.userId}>`).join(", ") || "nobody";
+    return {
+      ok: false,
+      message:
+        `Not recorded: <@${userId}> is not the author of this message or mentioned in it ` +
+        `(this message can name: ${known}). Ask them to @-mention the person.`,
+    };
+  }
+  const saved = await store.people.set({ profile, userId: who.userId, name: who.name, role: role.trim(), updatedBy: actorId });
+  return { ok: true, message: `Recorded: ${saved.name} (<@${saved.userId}>) — ${saved.role}.` };
 }
 
 /** Discord's limits on a poll. */
@@ -196,5 +230,39 @@ export function botTools(deps: BotToolDeps): ToolDefinition<any>[] {
     },
   );
 
-  return [poll, scheduleList, scheduleSet, scheduleDelete, scheduleRunNow, ...extra];
+  const schedules = [poll, scheduleList, scheduleSet, scheduleDelete, scheduleRunNow];
+  const mentioned = deps.mentioned;
+  if (!mentioned) return [...schedules, ...extra];
+
+  const mentionId = z
+    .string()
+    .transform((v) => v.replace(/^<@!?(\d+)>$/, "$1").trim())
+    .describe("The person's Discord user id: the digits in their `<@id>` mention.");
+
+  const peopleSet = tool(
+    "people_set",
+    "Record who someone is. Replaces whatever was recorded for them before. The person must be the " +
+      "author of the current message or @-mentioned in it.",
+    {
+      user_id: mentionId,
+      role: z.string().min(2).max(200).describe("Who they are, in the words you were given."),
+    },
+    async (a) => {
+      const r = await recordPerson(store, profile, mentioned, a.user_id, a.role, deps.actorId);
+      return r.ok ? text(r.message) : failure(r.message);
+    },
+  );
+
+  const peopleForget = tool(
+    "people_forget",
+    "Take someone off the roster of who is who.",
+    { user_id: mentionId },
+    async (a) =>
+      (await store.people.remove(profile, a.user_id))
+        ? text(`<@${a.user_id}> is no longer on the roster.`)
+        : failure(`<@${a.user_id}> was not on the roster.`),
+    { annotations: { destructiveHint: true } },
+  );
+
+  return [...schedules, peopleSet, peopleForget, ...extra];
 }

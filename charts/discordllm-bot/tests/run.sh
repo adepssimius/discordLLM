@@ -38,6 +38,8 @@ check "restarts the pod when a setting changes" "[ '$a' != '$b' ]"
 render --set secretEnv.DISCORD_BOT_TOKEN.secret=mybot-secrets --set secretEnv.DISCORD_BOT_TOKEN.key=discord-bot-token \
   --set 'envFromSecrets[0]=mybot-env' > "$work/secrets.yaml"
 check "maps a secret key to a variable" "grep -A4 'name: DISCORD_BOT_TOKEN' '$work/secrets.yaml' | grep -q 'key: discord-bot-token'"
+check "leaves a key required unless told otherwise" "! grep -q 'optional:' '$work/secrets.yaml'"
+check "marks a key optional" "render --set secretEnv.X.secret=s --set secretEnv.X.key=k --set secretEnv.X.optional=true | grep -q 'optional: true'"
 check "loads a whole secret" "grep -A1 'secretRef' '$work/secrets.yaml' | grep -q 'name: mybot-env'"
 
 render --set secrets.DISCORD_BOT_TOKEN=abc --set secrets.HOMEBOX_TOKEN=def > "$work/created.yaml"

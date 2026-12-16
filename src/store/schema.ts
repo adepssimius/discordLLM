@@ -232,10 +232,38 @@ CREATE TABLE system_prompts (
 ALTER TABLE turns ADD COLUMN system_prompt_hash TEXT;
 `;
 
+/**
+ * Who is who in a profile, for a bot that keeps a roster (`people: true`).
+ * Keyed by Discord user id, because that is what a mention carries; the name
+ * is a snapshot, refreshed whenever the person is seen again.
+ */
+const PEOPLE = `
+CREATE TABLE people (
+  profile    TEXT    NOT NULL,
+  user_id    TEXT    NOT NULL,
+  name       TEXT    NOT NULL,
+  role       TEXT    NOT NULL,
+  updated_by TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (profile, user_id)
+) STRICT;
+`;
+
+/**
+ * fitcordllm had this table before the library did, as its own migration 4.
+ * Its databases therefore say 4 is applied and never ran `unify`, so that
+ * runs again here. It only adds what is missing, so elsewhere it does nothing.
+ */
+async function people(db: Db): Promise<void> {
+  await unify(db);
+  if (!(await hasTable(db, "people"))) await db.exec(toDialect(PEOPLE, db.dialect));
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   { id: 1, name: "init", sql: INIT },
   { id: 2, name: "polls", sql: POLLS },
   { id: 3, name: "approvals", sql: APPROVALS },
   { id: 4, name: "unify", run: unify },
   { id: 5, name: "system_prompts", sql: SYSTEM_PROMPTS },
+  { id: 6, name: "people", run: people },
 ];

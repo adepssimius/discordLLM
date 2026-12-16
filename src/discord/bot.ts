@@ -18,7 +18,7 @@ import type { Store } from "../store/index.js";
 import { localStamp, pollAnswerContent } from "../agent/prompts.js";
 import type { Profile, Profiles } from "../profile.js";
 import { ThreadQueue } from "../session/queue.js";
-import type { PollRequest, PostedFile, Schedule, Session } from "../session/types.js";
+import type { Mentioned, PollRequest, PostedFile, Schedule, Session } from "../session/types.js";
 import { planAttachments, saveAttachments } from "./files.js";
 import { basename } from "node:path";
 import { promptSummary, renderPromptReport } from "../inspect.js";
@@ -50,6 +50,8 @@ type Incoming =
       readonly actorId: string;
       readonly authorName: string;
       readonly content: string;
+      /** People the message @-mentions, other than the bot. */
+      readonly mentions?: readonly Mentioned[];
       readonly session: Session;
       readonly thread: ThreadChannel;
       /**
@@ -431,6 +433,7 @@ export class DiscordBot {
       message,
       actorId: message.author.id,
       authorName: message.member?.displayName ?? message.author.username,
+      mentions: this.mentionsIn(message),
       content,
       session,
       thread,
@@ -496,6 +499,23 @@ export class DiscordBot {
   private async briefByThread(messageId: string): Promise<Session | undefined> {
     const s = await this.deps.store.sessions.byThread(messageId);
     return s?.kind === "brief" ? s : undefined;
+  }
+
+  /**
+   * The people a message @-mentions, by the name the server shows for them.
+   *
+   * Only mentions written in the text: Discord also lists the author of a
+   * message being replied to, and replying to someone is not saying anything
+   * about them. The bot is left out; mentioning it is how it is addressed.
+   */
+  private mentionsIn(message: Message): Mentioned[] {
+    const me = this.client.user?.id;
+    const out: Mentioned[] = [];
+    for (const u of message.mentions.users.values()) {
+      if (u.id === me || !new RegExp(`<@!?${u.id}>`).test(message.content)) continue;
+      out.push({ userId: u.id, name: message.mentions.members?.get(u.id)?.displayName ?? u.globalName ?? u.username });
+    }
+    return out;
   }
 
   /** Removes the ways this message can address the bot, leaving the prompt. */
@@ -989,8 +1009,10 @@ export class DiscordBot {
         actorId: head.actorId,
         message: {
           authorDisplayName: head.authorName,
+          authorId: head.actorId,
           content: head.content,
-          ...(rest.length > 0 ? { coalescedWith: rest.map((r) => r.content) } : {}),
+          mentions: mergeMentions([head, ...rest]),
+          ...(rest.length > 0 ? { coalescedWith: rest.map((r) => ({ author: r.authorName, content: r.content })) } : {}),
           ...(head.threadContext ? { threadContext: head.threadContext } : {}),
         },
         files: [head, ...rest].flatMap((r) => r.files ?? []),
@@ -1037,4 +1059,20 @@ export class DiscordBot {
       "chat turn complete",
     );
   }
+}
+
+/**
+ * Everyone mentioned across a batch of queued messages, and the authors of
+ * the later ones, who are as much part of the turn as the first. Each id once.
+ */
+export function mergeMentions(
+  batch: readonly { readonly actorId: string; readonly authorName: string; readonly mentions?: readonly Mentioned[] }[],
+): Mentioned[] {
+  const head = batch[0]?.actorId;
+  const seen = new Map<string, Mentioned>();
+  for (const m of batch) {
+    if (m.actorId !== head) seen.set(m.actorId, { userId: m.actorId, name: m.authorName });
+    for (const p of m.mentions ?? []) if (p.userId !== head) seen.set(p.userId, p);
+  }
+  return [...seen.values()];
 }
