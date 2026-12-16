@@ -226,7 +226,7 @@ export function botTools(deps: BotToolDeps): ToolDefinition<any>[] {
       if (!s) return failure(`There is no schedule named \`${a.name}\`.`);
       if (!deps.runScheduleNow) return failure("Briefs can only be posted when the bot is connected to Discord.");
       deps.runScheduleNow(s);
-      return text(`Started \`${s.name}\`. It will appear in the brief channel as its own message when it is done.`);
+      return text(`Started \`${s.name}\`. It will appear in the brief channel when it is done.`);
     },
   );
 

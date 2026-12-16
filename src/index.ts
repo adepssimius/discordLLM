@@ -12,6 +12,7 @@
 export { defineBot, parseToolName, toolCall, ALLOW, deny } from "./definition.js";
 export type {
   BotDefinition,
+  BriefThreads,
   Classification,
   Decision,
   Domain,

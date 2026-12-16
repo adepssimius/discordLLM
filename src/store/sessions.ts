@@ -14,6 +14,7 @@ interface SessionRow {
   title: string;
   branch: string;
   schedule_id: number | null;
+  brief_status: string | null;
   turn_count: number;
   agent_turn_count: number;
   cost_usd: number;
@@ -37,6 +38,7 @@ function hydrate(r: SessionRow): Session {
     title: r.title,
     branch: r.branch,
     scheduleId: r.schedule_id,
+    briefStatus: r.brief_status,
     turnCount: r.turn_count,
     agentTurnCount: r.agent_turn_count,
     costUsd: r.cost_usd,
@@ -59,6 +61,9 @@ export interface SessionDao {
    */
   byAnchor(messageId: string): Promise<Session | undefined>;
   addAnchors(sessionId: string, messageIds: readonly string[]): Promise<void>;
+  /** The brief with a thread of its own under this title in this channel. The title carries the date. */
+  briefByTitle(profile: string, channelId: string, title: string): Promise<Session | undefined>;
+  setBriefStatus(id: string, status: string, now?: number): Promise<void>;
   /**
    * Points the session at the thread that now exists for it, and forgets the
    * other anchors: from here on the thread is the only way in, so a second
@@ -87,8 +92,8 @@ export function createSessionDao(db: Db): SessionDao {
     async create(row, now = Date.now()) {
       await db.run(
         `INSERT INTO sessions (id, profile, kind, status, guild_id, channel_id, thread_id, agent_session_id,
-           opened_by, title, branch, schedule_id, created_at, updated_at)
-         VALUES (?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           opened_by, title, branch, schedule_id, brief_status, created_at, updated_at)
+         VALUES (?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           row.id,
           row.profile,
@@ -101,6 +106,7 @@ export function createSessionDao(db: Db): SessionDao {
           row.title,
           row.branch,
           row.scheduleId,
+          row.briefStatus ?? null,
           now,
           now,
         ],
@@ -121,6 +127,15 @@ export function createSessionDao(db: Db): SessionDao {
           ]);
         }
       });
+    },
+    briefByTitle: (profile, channelId, title) =>
+      one(
+        `SELECT * FROM sessions WHERE kind = 'brief' AND brief_status IS NOT NULL AND status <> 'closed'
+           AND profile = ? AND channel_id = ? AND title = ? ORDER BY created_at DESC LIMIT 1`,
+        [profile, channelId, title],
+      ),
+    async setBriefStatus(id, status, now = Date.now()) {
+      await db.run("UPDATE sessions SET brief_status = ?, updated_at = ? WHERE id = ?", [status, now, id]);
     },
     async bindThread(sessionId, threadId, now = Date.now()) {
       await db.tx(async (tx) => {

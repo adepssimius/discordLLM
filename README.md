@@ -22,7 +22,7 @@ behind [one interface](#another-model) and can be replaced.
 | --- | --- |
 | **Threads** | One conversation per Discord thread, queued per thread, resumable after a restart or a week of silence. |
 | **Approval** | A ladder of tiers you name. A call in a tier at or above the approval level posts a card with Approve / Deny and waits. |
-| **Scheduled briefs** | "Every morning at 7, tell me…". Runs in a fresh conversation, posts to the channel, and can be continued as a thread. A scheduled run can only look. |
+| **Scheduled briefs** | "Every morning at 7, tell me…". Runs in a fresh conversation, posts to the channel, and can be continued as a thread. A scheduled run can only look. A bot can instead give each brief a dated thread of its own, with a status in the title (`Domain.briefThreads`). |
 | **Polls** | The agent asks multiple-choice questions as native Discord polls. |
 | **Profiles** | One bot process serving several people or households, each with its own channel, credentials and settings. |
 | **Who is who** | Optional (`people: true`): a roster of the people sharing a bot, so the agent knows the athlete from the coach. Context only; it grants nothing. |

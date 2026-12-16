@@ -259,6 +259,11 @@ async function people(db: Db): Promise<void> {
   if (!(await hasTable(db, "people"))) await db.exec(toDialect(PEOPLE, db.dialect));
 }
 
+/** A brief with a thread of its own keeps the status its title shows. Null for every other session. */
+const BRIEF_STATUS = `
+ALTER TABLE sessions ADD COLUMN brief_status TEXT;
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { id: 1, name: "init", sql: INIT },
   { id: 2, name: "polls", sql: POLLS },
@@ -266,4 +271,5 @@ export const MIGRATIONS: readonly Migration[] = [
   { id: 4, name: "unify", run: unify },
   { id: 5, name: "system_prompts", sql: SYSTEM_PROMPTS },
   { id: 6, name: "people", run: people },
+  { id: 7, name: "brief_status", sql: BRIEF_STATUS },
 ];
