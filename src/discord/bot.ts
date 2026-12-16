@@ -12,11 +12,12 @@ import {
   type ThreadChannel,
 } from "discord.js";
 import type { Config, CoreConfig, DiscordConfig } from "../config.js";
-import type { BotDefinition } from "../definition.js";
+import type { BotDefinition, BriefThreads } from "../definition.js";
 import type { Logger } from "../logger.js";
 import type { Store } from "../store/index.js";
 import { localStamp, pollAnswerContent } from "../agent/prompts.js";
 import type { Profile, Profiles } from "../profile.js";
+import type { TurnRan } from "../session/manager.js";
 import { ThreadQueue } from "../session/queue.js";
 import type { Mentioned, PollRequest, PostedFile, Schedule, Session } from "../session/types.js";
 import { planAttachments, saveAttachments } from "./files.js";
@@ -29,6 +30,7 @@ import { startTyping } from "./typing.js";
 import { ThreadStreamer, type Sendable } from "./streamer.js";
 import { VoteCollector } from "./votes.js";
 import { splitForDiscord } from "./render.js";
+import { BriefDesk, splitTurns } from "./briefs.js";
 import { ApprovalDesk, inspectorAuthz } from "./approvals.js";
 
 export interface BotDeps {
@@ -69,7 +71,8 @@ type Incoming =
       readonly kind: "brief";
       readonly schedule: Schedule;
       readonly session: Session;
-      readonly channel: TextChannel;
+      /** Where it is delivered: the channel, or the brief's own thread. */
+      readonly target: TextChannel | ThreadChannel;
       /** Already posted; the brief replaces it in place. */
       readonly placeholder: Message;
     };
@@ -105,6 +108,7 @@ export class DiscordBot {
   private readonly queue: ThreadQueue<Incoming>;
   private readonly votes: VoteCollector;
   private readonly desks = new Map<string, ApprovalDesk>();
+  private readonly briefs: BriefDesk;
 
   constructor(private readonly deps: BotDeps) {
     this.client = new Client({
@@ -121,6 +125,12 @@ export class DiscordBot {
       // After a restart the poll's message is not cached; without the poll
       // partials a vote on it is silently dropped.
       partials: [Partials.Message, Partials.Channel, Partials.Poll, Partials.PollAnswer],
+    });
+
+    this.briefs = new BriefDesk({
+      log: deps.log,
+      store: deps.store,
+      fetchChannel: (id) => this.client.channels.fetch(id),
     });
 
     this.votes = new VoteCollector({
@@ -154,6 +164,11 @@ export class DiscordBot {
       );
       p.manager.onRunScheduleNow((s) => {
         void this.postBrief(s).catch((e: unknown) => deps.log.error({ err: e, schedule: s.name }, "brief failed"));
+      });
+      p.manager.onBriefStatus((id, status) => {
+        void this.briefs
+          .setStatus(id, status)
+          .catch((e: unknown) => deps.log.error({ err: e, sessionId: id, status }, "could not set a brief's status"));
       });
     }
   }
@@ -211,6 +226,12 @@ export class DiscordBot {
     for (const s of interrupted) {
       const ch = await this.client.channels.fetch(s.threadId).catch(() => null);
       if (!ch?.isThread()) continue;
+      if (s.kind === "brief" && s.turnCount === 0) {
+        await ch
+          .send("I was restarted while producing this brief, so it is unfinished. Tell me to produce it and I'll start over.")
+          .catch(() => undefined);
+        continue;
+      }
       await ch
         .send(
           "I was restarted while working on your last message, so it went unanswered. This thread and " +
@@ -850,12 +871,13 @@ export class DiscordBot {
       // what it has not shipped.
       const state = await domain.threadLine?.(s).catch(() => undefined);
       // A chat session's id is a thread. A brief's is the message it was posted
-      // as — which may or may not have a thread yet — so link the message.
+      // as — which may or may not have a thread yet — so link the message,
+      // unless the brief was given a thread from the start.
       const where =
-        s.kind === "brief"
+        s.kind === "brief" && s.briefStatus === null
           ? `https://discord.com/channels/${s.guildId}/${s.channelId}/${s.threadId}`
           : `<#${s.threadId}>`;
-      const label = s.kind === "brief" ? `brief · ${s.title}` : s.title;
+      const label = s.kind === "brief" ? `brief · ${s.title}${s.briefStatus === null ? "" : ` [${s.briefStatus}]`}` : s.title;
       lines.push(
         state
           ? `- ${where} ${label}\n  ${state} · last active ${when}`
@@ -888,11 +910,14 @@ export class DiscordBot {
    * same reason. The message's id is also what makes the brief continuable:
    * a thread started from a message takes that message's id, so the session
    * is already filed under the thread that does not exist yet.
+   *
+   * A bot with `briefThreads` gets the day's thread first instead, and the
+   * brief, its polls and everything after happen in there.
    */
   async postBrief(schedule: Schedule): Promise<void> {
     const { discord, log, profiles } = this.deps;
     const profile = profiles.named(schedule.profile);
-    const { manager, cfg } = profile;
+    const { manager, cfg, domain } = profile;
 
     const channelId = schedule.channelId ?? cfg.DISCORD_BRIEF_CHANNEL_ID ?? cfg.DISCORD_CHAT_CHANNEL_IDS[0];
     if (!channelId) {
@@ -902,6 +927,34 @@ export class DiscordBot {
     const channel = await this.client.channels.fetch(channelId).catch(() => null);
     if (!channel || channel.type !== ChannelType.GuildText) {
       log.error({ channel: channelId, schedule: schedule.name }, "brief channel is missing or not a text channel");
+      return;
+    }
+
+    const threads = domain.briefThreads;
+    if (threads) {
+      const title = manager.briefTitle(schedule);
+      const { session, thread } = await this.briefs.open({
+        profile: cfg.name,
+        schedule,
+        channel,
+        title,
+        opening: threads.opening,
+        create: (threadId) =>
+          manager.openThreadedBrief({
+            guildId: discord.DISCORD_GUILD_ID,
+            channelId: channel.id,
+            threadId,
+            schedule,
+            title,
+            status: threads.opening,
+          }),
+      });
+      const placeholder = await thread.send(`**${schedule.name}** — _working…_`);
+      log.info({ sessionId: session.id, schedule: schedule.name, threadId: thread.id }, "brief started in its thread");
+      const r = this.queue.enqueue(session.id, { kind: "brief", schedule, session, target: thread, placeholder });
+      if (!r.accepted) {
+        await placeholder.edit(`**${schedule.name}** did not run: too much is already waiting in this thread.`).catch(() => undefined);
+      }
       return;
     }
 
@@ -919,14 +972,25 @@ export class DiscordBot {
     });
     log.info({ sessionId: session.id, schedule: schedule.name }, "brief started");
 
-    this.queue.enqueue(session.id, { kind: "brief", schedule, session, channel, placeholder });
+    this.queue.enqueue(session.id, { kind: "brief", schedule, session, target: channel, placeholder });
   }
 
   private async runTurn(head: Incoming, rest: readonly Incoming[]): Promise<void> {
+    for (const turn of splitTurns([head, ...rest])) {
+      try {
+        await this.runOne(turn[0]!, turn.slice(1));
+      } catch (e) {
+        // The turns behind this one still get theirs.
+        this.deps.log.error({ err: e, thread: turn[0]!.session.id }, "turn failed");
+      }
+    }
+  }
+
+  private async runOne(head: Incoming, rest: readonly Incoming[]): Promise<void> {
     // Typing starts here so every turn kind gets it. It deliberately spans the
     // quota wait too: waiting on the semaphore is still "working on it" from
     // where the person sits.
-    const target = head.kind === "chat" ? head.thread : head.channel;
+    const target = head.kind === "chat" ? head.thread : head.target;
     const stopTyping = startTyping(target, {
       onError: (e) => this.deps.log.debug({ err: e }, "typing indicator failed"),
     });
@@ -942,8 +1006,11 @@ export class DiscordBot {
   private async runBrief(head: Extract<Incoming, { kind: "brief" }>): Promise<void> {
     const { discord, log, store } = this.deps;
     const { manager, workspace, domain } = this.deps.profiles.named(head.session.profile);
+    // Re-read: a thread's second brief resumes what the first one left.
+    const session = (await store.sessions.byId(head.session.id)) ?? head.session;
+    const threads = session.briefStatus === null ? undefined : domain.briefThreads;
     const streamer = new ThreadStreamer(
-      head.channel,
+      head.target,
       {
         intervalMs: discord.DISCORD_EDIT_INTERVAL_MS,
         maxMessages: discord.DISCORD_MAX_MESSAGES_PER_TURN,
@@ -953,7 +1020,7 @@ export class DiscordBot {
       head.placeholder,
     );
 
-    const result = await manager.runBriefTurn(head.session, head.schedule, {
+    const result = await manager.runBriefTurn(session, head.schedule, {
       onText: (t) => streamer.onText(t),
       onToolUse: (n, i, id) => streamer.onToolUse(n, i, id),
       onToolSummary: (summary, ids) => streamer.onToolSummary(summary, ids),
@@ -965,16 +1032,37 @@ export class DiscordBot {
       return;
     }
 
+    if (threads) {
+      const delivered = await streamer.finish(result.text);
+      if (delivered.firstId) await manager.markDelivered(result.turnId, delivered.firstId);
+      await this.postPolls(head.target, head.target.id, session, result.polls);
+      // A brief that failed has not shown there is nothing to do, so its
+      // thread keeps the status it has.
+      if (result.ok) await this.settleBrief(session, threads);
+      this.logBrief(head, result);
+      return;
+    }
+
     const delivered = await streamer.finish(`${result.text}\n\n${BRIEF_FOOTER}`);
     // Every chunk is a door back into this session: whichever message the
     // person threads from or replies to, it resolves here.
-    const pollIds = await this.postPolls(head.channel, head.channel.id, head.session, result.polls);
+    const pollIds = await this.postPolls(head.target, head.target.id, head.session, result.polls);
     // A poll is part of the brief: threading from it or replying to it
     // continues the same conversation.
     await store.sessions.addAnchors(head.session.id, [...delivered.ids, ...pollIds]);
     if (delivered.firstId) await manager.markDelivered(result.turnId, delivered.firstId);
+    this.logBrief(head, result);
+  }
 
-    log.info(
+  /** Best effort: a title that could not be worked out is not worth losing a delivered answer over. */
+  private async settleBrief(session: Session, threads: BriefThreads): Promise<void> {
+    await this.briefs
+      .settle(session.id, threads)
+      .catch((e: unknown) => this.deps.log.warn({ err: e, sessionId: session.id }, "could not settle a brief's status"));
+  }
+
+  private logBrief(head: Extract<Incoming, { kind: "brief" }>, result: TurnRan): void {
+    this.deps.log.info(
       {
         sessionId: head.session.id,
         schedule: head.schedule.name,
@@ -1046,6 +1134,8 @@ export class DiscordBot {
     if (delivered.firstId) await manager.markDelivered(result.turnId, delivered.firstId);
     await this.postGenerated(head.thread, result.generated);
     await this.postPolls(head.thread, head.thread.id, session, result.polls);
+    // Even after a failed turn: it may have changed files before it failed.
+    if (session.briefStatus !== null && domain.briefThreads) await this.settleBrief(session, domain.briefThreads);
 
     log.info(
       {

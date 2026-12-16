@@ -101,6 +101,7 @@ const TOOL_FLUSH_EVERY = 10;
 export class SessionManager {
   private readonly aborted = new Set<string>();
   private runScheduleNow: ((s: Schedule) => void) | undefined;
+  private briefStatus: ((sessionId: string, status: string) => void) | undefined;
   private readonly rules: PolicyRules;
   private readonly botServerName: string;
 
@@ -120,6 +121,11 @@ export class SessionManager {
   /** Wired by the bot once it can post to a channel. */
   onRunScheduleNow(fn: (s: Schedule) => void): void {
     this.runScheduleNow = fn;
+  }
+
+  /** Wired by the bot, which is what can retitle a thread. */
+  onBriefStatus(fn: (sessionId: string, status: string) => void): void {
+    this.briefStatus = fn;
   }
 
   /** Whose conversations this manager runs. */
@@ -145,11 +151,40 @@ export class SessionManager {
   }
 
   /**
+   * What a brief with a thread of its own is called, and how a second run on
+   * the same day finds it. The date is the person's, not the container's: an
+   * evening in New York is already tomorrow in UTC.
+   */
+  briefTitle(schedule: Pick<Schedule, "name">, at = new Date()): string {
+    return `${localDay(at, this.deps.cfg.BOT_TIMEZONE)} ${schedule.name}`;
+  }
+
+  /** Step 1 for a brief whose thread already exists. */
+  openThreadedBrief(input: {
+    guildId: string;
+    channelId: string;
+    threadId: string;
+    schedule: Schedule;
+    title: string;
+    status: string;
+  }): Promise<Session> {
+    return this.create("brief", {
+      guildId: input.guildId,
+      channelId: input.channelId,
+      threadId: input.threadId,
+      openedBy: null,
+      title: input.title,
+      scheduleId: input.schedule.id,
+      briefStatus: input.status,
+    });
+  }
+
+  /**
    * Step 1 for a scheduled brief. `anchorId` is the id of the message already
    * posted to the channel — and the id any thread started from it will have.
    */
   openBrief(input: { guildId: string; channelId: string; anchorId: string; schedule: Schedule }): Promise<Session> {
-    const day = localStamp(new Date(), this.deps.cfg.BOT_TIMEZONE).split(" ")[1] ?? "";
+    const day = localDay(new Date(), this.deps.cfg.BOT_TIMEZONE);
     return this.create("brief", {
       guildId: input.guildId,
       channelId: input.channelId,
@@ -169,6 +204,7 @@ export class SessionManager {
       openedBy: string | null;
       title: string;
       scheduleId: number | null;
+      briefStatus?: string;
     },
   ): Promise<Session> {
     const { cfg, store, domain } = this.deps;
@@ -187,6 +223,7 @@ export class SessionManager {
       title,
       branch: domain.refFor?.({ id, title, kind }) ?? "",
       scheduleId: input.scheduleId,
+      briefStatus: input.briefStatus ?? null,
     });
   }
 
@@ -214,6 +251,7 @@ export class SessionManager {
       title: "(a new conversation)",
       branch: "",
       scheduleId: null,
+      briefStatus: null,
       turnCount: 0,
       agentTurnCount: 0,
       costUsd: 0,
@@ -232,6 +270,7 @@ export class SessionManager {
       timeZone: cfg.BOT_TIMEZONE,
       approvalLevel: cfg.APPROVAL_LEVEL,
       botTool: (name) => `mcp__${this.botServerName}__${name}`,
+      setBriefStatus: () => undefined,
     });
 
     const tools = botTools({
@@ -382,7 +421,7 @@ export class SessionManager {
         session,
         trigger: "schedule",
         actorId: null,
-        buildPrompt: async (turn) => ({ text: briefUserPrompt(schedule, turn, note) }),
+        buildPrompt: async (turn) => ({ text: briefUserPrompt(schedule, turn, note, session.briefStatus !== null) }),
         interactive: false,
         mentioned: [],
       },
@@ -433,6 +472,9 @@ export class SessionManager {
         timeZone: cfg.BOT_TIMEZONE,
         approvalLevel: cfg.APPROVAL_LEVEL,
         botTool,
+        setBriefStatus: (status) => {
+          if (session.briefStatus !== null) this.briefStatus?.(session.id, status);
+        },
       });
     } catch (e) {
       log.error({ err: e, sessionId: session.id }, "the bot could not set up the turn");
@@ -689,6 +731,9 @@ export function replyText(blocks: readonly string[], result: string): string {
   const parts = blocks.map((b) => b.trim()).filter((b) => b.length > 0);
   return parts.length > 0 ? parts.join("\n\n") : result;
 }
+
+/** `2026-12-15`, where the person is. */
+const localDay = (at: Date, timeZone: string): string => localStamp(at, timeZone).split(" ")[1] ?? "";
 
 function describeFailure(error: string, aborted: boolean): string {
   if (aborted) return "_Stopped._";

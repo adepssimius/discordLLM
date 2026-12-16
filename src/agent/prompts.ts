@@ -290,12 +290,16 @@ export function briefUserPrompt(
   turn: TurnContext,
   /** The bot's own sentences about what a scheduled run may and may not do. */
   note?: string,
+  /** True when the brief is delivered in a thread of its own. */
+  threaded = false,
 ): string {
   return [
     turnHeader(turn),
     "",
     `This is the scheduled brief "${schedule.name}". Nobody is waiting at the keyboard: your reply`,
-    "is posted to the Discord channel as a message, and the person may start a thread from it to",
+    ...(threaded
+      ? ["is posted in this brief's own Discord thread, and the person may answer there to"]
+      : ["is posted to the Discord channel as a message, and the person may start a thread from it to"]),
     "continue. Produce the brief itself — no preamble about being scheduled, no questions that block",
     "it. If something it needs is unavailable, say which thing, and give the rest.",
     ...(note ? ["", note] : []),

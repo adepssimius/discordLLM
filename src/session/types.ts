@@ -5,7 +5,8 @@
  * a while: it is posted to the channel as an ordinary message, and only
  * becomes a thread if someone continues it. Until then `threadId` holds the id
  * of that message — which is also the id Discord gives a thread started from
- * it, so nothing has to change when the thread appears.
+ * it, so nothing has to change when the thread appears. A bot can instead ask
+ * for every brief to have a thread from the start (`Domain.briefThreads`).
  *
  * Nullable rather than optional throughout: `exactOptionalPropertyTypes` is on,
  * and optional properties turn every DAO write into a conditional spread.
@@ -43,6 +44,11 @@ export interface Session {
   readonly branch: string;
   /** The schedule that produced a brief; null for chat. */
   readonly scheduleId: number | null;
+  /**
+   * For a brief with a thread of its own, the word in its title's brackets.
+   * Null for a chat, and for a brief posted to the channel as a message.
+   */
+  readonly briefStatus: string | null;
   /** Human messages answered. */
   readonly turnCount: number;
   /** Cumulative SDK turns — the currency the quota budget is denominated in. */
@@ -66,6 +72,7 @@ export interface NewSession {
   readonly title: string;
   readonly branch: string;
   readonly scheduleId: number | null;
+  readonly briefStatus?: string | null;
 }
 
 export interface TurnRow {

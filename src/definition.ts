@@ -82,6 +82,27 @@ export interface TurnInfo {
   readonly approvalLevel: string;
   /** The full name of one of the bot server's own tools, e.g. `mcp__bot__poll`. */
   readonly botTool: (name: string) => string;
+  /**
+   * Retitles this brief's thread now, for the moment something happens — work
+   * was published — and not just when the turn ends. Does nothing in a
+   * conversation that is not a brief with a thread of its own.
+   */
+  readonly setBriefStatus: (status: string) => void;
+}
+
+/**
+ * Gives every scheduled brief a thread of its own, one per schedule per day,
+ * titled `<date> <schedule> [<status>]`. For a bot whose briefs leave work
+ * behind: the title says where that work stands without opening anything.
+ */
+export interface BriefThreads {
+  /** The status a new thread opens with, before the brief has run. */
+  readonly opening: string;
+  /**
+   * Asked after a finished brief and after each later turn in its thread, with
+   * the status it has now. Undefined, or the same word, leaves the title alone.
+   */
+  settle(session: Session, current: string): Promise<string | undefined>;
 }
 
 /** Everything a bot contributes to one turn. Built fresh each turn. */
@@ -119,6 +140,8 @@ export interface Domain {
   turn(info: TurnInfo): DomainTurn | Promise<DomainTurn>;
   /** Sentences added to a scheduled brief's prompt, e.g. that the run only looks. */
   readonly briefNote?: string;
+  /** Deliver scheduled briefs in threads. Without it they are posted to the channel as messages. */
+  readonly briefThreads?: BriefThreads;
   /** Extra state for one line of the `threads` report: a branch, what is unshipped. */
   threadLine?(session: Session): Promise<string | undefined>;
   /** Absolute directories whose new files are posted to the thread after a reply. */

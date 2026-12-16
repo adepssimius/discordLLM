@@ -160,6 +160,7 @@ describe.each(drivers)("store on $name", ({ open }) => {
         [4, "unify"],
         [5, "system_prompts"],
         [6, "people"],
+        [7, "brief_status"],
       ]);
     });
 
@@ -464,7 +465,7 @@ describe("databases from before the library", () => {
 
     // Opening it again changes nothing.
     const again = await openStore(path);
-    expect(await again.raw.all<{ id: number }>("SELECT id FROM schema_migrations ORDER BY id")).toHaveLength(6);
+    expect(await again.raw.all<{ id: number }>("SELECT id FROM schema_migrations ORDER BY id")).toHaveLength(7);
     await again.close();
   });
 
