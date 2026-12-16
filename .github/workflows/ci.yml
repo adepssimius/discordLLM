@@ -5,8 +5,17 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  # Finishes a release that failed part-way. Publishes only what is missing.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: An existing release tag, e.g. v0.5.0
+        required: true
+        type: string
 
 env:
+  # The tag being released. Meaningless on a pull request or a push to main.
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
   PNPM_VERSION: "11.17.0"
   NODE_VERSION: "24"
 
@@ -16,6 +25,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # By hand, the tag's own code; otherwise what triggered the run.
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
       - uses: pnpm/action-setup@v4
         with:
           version: ${{ env.PNPM_VERSION }}
@@ -34,13 +46,16 @@ jobs:
   release:
     name: Publish the package
     needs: test
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # By hand, the tag's own code; otherwise what triggered the run.
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
       - uses: pnpm/action-setup@v4
         with:
           version: ${{ env.PNPM_VERSION }}
@@ -52,16 +67,39 @@ jobs:
       # Bots depend on this tarball by URL: built once here, so installing a
       # bot never compiles the library and needs no registry login.
       - run: pnpm pack
-      - run: gh release create "$GITHUB_REF_NAME" discordllm-*.tgz --generate-notes
+      # A tarball already released is never replaced: bots' lockfiles hold its hash.
+      - name: Publish the release
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" discordllm-*.tgz --verify-tag --generate-notes
+          elif ! gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | grep -q '^discordllm-.*\.tgz$'; then
+            gh release upload "$RELEASE_TAG" discordllm-*.tgz
+          else
+            echo "$RELEASE_TAG is already released."
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
       # The chart, versioned with the library: oci://ghcr.io/<owner>/charts/discordllm-bot
       - name: Publish the Helm chart
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${RELEASE_TAG#v}"
           owner="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          charts="oci://ghcr.io/$owner/charts"
           echo "$GH_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          if helm show chart "$charts/discordllm-bot" --version "$version" >/dev/null 2>&1; then
+            echo "Chart $version is already published."
+            exit 0
+          fi
           helm package charts/discordllm-bot --version "$version" --app-version "$version"
-          helm push "discordllm-bot-$version.tgz" "oci://ghcr.io/$owner/charts"
+          # The registry sometimes answers a push with a 500.
+          for attempt in 1 2 3 4 5; do
+            if helm push "discordllm-bot-$version.tgz" "$charts"; then exit 0; fi
+            if [ "$attempt" -lt 5 ]; then
+              echo "Push $attempt failed; trying again in $((attempt * 15))s."
+              sleep $((attempt * 15))
+            fi
+          done
+          echo "::error::Could not push chart $version. Run this workflow by hand with tag $RELEASE_TAG to finish."
+          exit 1
         env:
           GH_TOKEN: ${{ github.token }}

@@ -332,4 +332,5 @@ through the real `pg` driver; set `TEST_DATABASE_URL` to run them against a
 server instead.
 
 Bots depend on a packed tarball (`pnpm pack`), which CI attaches to a GitHub
-release on every `v*` tag.
+release on every `v*` tag. If a release fails part-way, finish it with
+`gh workflow run ci.yml -f tag=v0.5.0`: it publishes only what is missing.
