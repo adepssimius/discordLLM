@@ -177,6 +177,14 @@ export interface BotDefinition<S extends z.ZodRawShape = z.ZodRawShape> {
    * Anything that implements `AgentBackend` (agent/backend.ts) can stand in.
    */
   readonly backend?: AgentBackend;
+  /**
+   * Keep a roster of who is who: several people share this bot's threads, and
+   * the agent should know the one from the other. Adds the `people_set` and
+   * `people_forget` tools, puts the roster in every turn's header, and names
+   * each message's author and mentions by Discord id. Context only: it grants
+   * and restricts nothing. Say how to use it with `sections.people`.
+   */
+  readonly people?: boolean;
   /** Save files posted in Discord into the workspace and show images to the model. */
   readonly attachments?: boolean;
   /** Runs once, before any profile is set up. Its result is `SetupContext.shared`. */

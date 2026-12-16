@@ -53,7 +53,7 @@ export type { SharedWorkspace, SharedWorkspaceOptions, WorkspaceProvider } from 
 
 export type { Phrasebook } from "./discord/activity.js";
 export type { Logger } from "./logger.js";
-export type { Session, Schedule, SessionKind } from "./session/types.js";
+export type { Session, Schedule, SessionKind, Person, Mentioned } from "./session/types.js";
 
 // The seam to the model. `claudeAgent()` is the default; anything else that
 // implements `AgentBackend` can be passed as `defineBot({ backend })`.

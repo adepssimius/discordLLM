@@ -48,6 +48,7 @@ secretEnv: {}
   # DISCORD_BOT_TOKEN:
   #   secret: mybot-secrets
   #   key: discord-bot-token
+  #   optional: true # start without it when the key is missing
 
 # Raw entries for the container's `env`, for anything the two above cannot say.
 extraEnv: []

@@ -67,6 +67,9 @@ spec:
                 secretKeyRef:
                   name: {{ required (printf "secretEnv.%s.secret is required" $name) $ref.secret }}
                   key: {{ required (printf "secretEnv.%s.key is required" $name) $ref.key }}
+                  {{- if $ref.optional }}
+                  optional: true
+                  {{- end }}
             {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}

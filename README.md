@@ -25,6 +25,7 @@ behind [one interface](#another-model) and can be replaced.
 | **Scheduled briefs** | "Every morning at 7, tell me…". Runs in a fresh conversation, posts to the channel, and can be continued as a thread. A scheduled run can only look. |
 | **Polls** | The agent asks multiple-choice questions as native Discord polls. |
 | **Profiles** | One bot process serving several people or households, each with its own channel, credentials and settings. |
+| **Who is who** | Optional (`people: true`): a roster of the people sharing a bot, so the agent knows the athlete from the coach. Context only; it grants nothing. |
 | **Quota guard** | An hourly turn budget and a concurrency cap, so the bot cannot exhaust the subscription you also use in your editor. |
 | **Ledger** | Sessions, turns, every tool call and every approval, in SQLite by default or Postgres. |
 | **REPL** | The same bot from a terminal, with no Discord, for trying things. |

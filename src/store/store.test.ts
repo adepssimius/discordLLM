@@ -99,6 +99,25 @@ describe.each(drivers)("store on $name", ({ open }) => {
 
   const ok = { status: "ok" as const, result: "a", error: null, errorSubtype: null, numTurns: 3, costUsd: 0.25, deniedToolCount: 0 };
 
+  describe("people", () => {
+    it("keep a roster per profile, replaced by id and kept current by name", async () => {
+      const set = (userId: string, name: string, role: string) => store.people.set({ profile: "sam", userId, name, role, updatedBy: "1" }, 7);
+      await set("2", "alex", "coach");
+      await set("1", "Sam", "athlete");
+      await set("2", "alex", "coach; developer");
+      expect((await store.people.list("sam")).map((p) => `${p.name}: ${p.role}`)).toEqual(["alex: coach; developer", "Sam: athlete"]);
+      expect(await store.people.list("other")).toEqual([]);
+
+      await store.people.rename("sam", "2", "Coach Alex");
+      await store.people.rename("sam", "9", "Stranger"); // not on the roster: nothing happens
+      expect(await store.people.get("sam", "2")).toMatchObject({ name: "Coach Alex", role: "coach; developer", updatedAt: 7 });
+      expect(await store.people.list("sam")).toHaveLength(2);
+
+      expect(await store.people.remove("sam", "1")).toBe(true);
+      expect(await store.people.remove("sam", "1")).toBe(false);
+    });
+  });
+
   describe("system prompts", () => {
     const withPrompt = (sessionId: string, systemPrompt: string) =>
       store.turns.begin({ sessionId, trigger: "mention", actorId: "u1", prompt: "p", resumedFrom: null, systemPrompt });
@@ -140,6 +159,7 @@ describe.each(drivers)("store on $name", ({ open }) => {
         [3, "approvals"],
         [4, "unify"],
         [5, "system_prompts"],
+        [6, "people"],
       ]);
     });
 
@@ -444,7 +464,7 @@ describe("databases from before the library", () => {
 
     // Opening it again changes nothing.
     const again = await openStore(path);
-    expect(await again.raw.all<{ id: number }>("SELECT id FROM schema_migrations ORDER BY id")).toHaveLength(5);
+    expect(await again.raw.all<{ id: number }>("SELECT id FROM schema_migrations ORDER BY id")).toHaveLength(6);
     await again.close();
   });
 
@@ -471,6 +491,39 @@ describe("databases from before the library", () => {
       turnId, sessionId: "s1", toolName: "x", inputJson: "{}", tier: "anything", reason: "r", approved: true, answeredBy: null, denyReason: null,
     });
     expect(await store.raw.all("SELECT tier FROM approvals")).toEqual([{ tier: "anything" }]);
+    await store.close();
+  });
+
+  it("opens one whose own fourth migration was a roster (fitcordllm)", async () => {
+    const path = legacy("people.db", (db) => {
+      // Its first migration already had a branch on every session.
+      db.exec(INIT.replace("title            TEXT    NOT NULL DEFAULT '',", "title            TEXT    NOT NULL DEFAULT '',\n  branch           TEXT    NOT NULL,"));
+      mark(db, 1, "init");
+      db.exec(POLLS);
+      mark(db, 2, "polls");
+      db.exec(`ALTER TABLE sessions  ADD COLUMN profile TEXT NOT NULL DEFAULT 'default';
+               ALTER TABLE schedules ADD COLUMN profile TEXT NOT NULL DEFAULT 'default';
+               DROP INDEX schedules_name;
+               CREATE UNIQUE INDEX schedules_profile_name ON schedules(profile, name);`);
+      mark(db, 3, "profiles");
+      // Not the library's 4: `unify` has never run here, though 4 says applied.
+      db.exec(`CREATE TABLE people (
+        profile TEXT NOT NULL, user_id TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL,
+        updated_by TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (profile, user_id)) STRICT`);
+      mark(db, 4, "people");
+      db.exec("INSERT INTO people VALUES ('sam', '2', 'Alex', 'coach', '1', 1)");
+      db.exec(`INSERT INTO sessions (id, profile, kind, status, guild_id, channel_id, thread_id, title, branch, created_at, updated_at)
+               VALUES ('s1', 'sam', 'chat', 'idle', 'g', 'c', 't1', 'long run', 'fitcord/2026-10-02-long-run-abc', 1, 1)`);
+    });
+
+    const store = await openStore(path);
+    expect(await store.sessions.byThread("t1")).toMatchObject({ profile: "sam", branch: "fitcord/2026-10-02-long-run-abc" });
+    const turnId = await store.turns.begin({ sessionId: "s1", trigger: "mention", actorId: null, prompt: "p", resumedFrom: null });
+    await store.turns.recordApproval({
+      turnId, sessionId: "s1", toolName: "x", inputJson: "{}", tier: "anything", reason: "r", approved: true, answeredBy: null, denyReason: null,
+    });
+    expect(await store.raw.all("SELECT tier FROM approvals")).toEqual([{ tier: "anything" }]);
+    expect(await store.people.list("sam")).toMatchObject([{ userId: "2", name: "Alex", role: "coach" }]);
     await store.close();
   });
 });

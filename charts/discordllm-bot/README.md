@@ -75,6 +75,7 @@ envFromSecrets: [mybot-env]
 ```yaml
 secretEnv:
   DISCORD_BOT_TOKEN: { secret: mybot-secrets, key: discord-bot-token }
+  SOME_EXTRA: { secret: mybot-secrets, key: some-extra, optional: true } # may be missing
 ```
 
 **A secret operator.** External Secrets, Sealed Secrets, the 1Password
